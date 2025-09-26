@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>ICP 私钥初始化与交易</title>
+  <style>
+    body {
+      font-family: -apple-system, Arial, sans-serif;
+      margin: 0;
+      padding: 16px;
+      background-color: #f5f5f5;
+    }
+    .container {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      width: 100%;
+      max-width: 428px;
+      margin: 0 auto;
+    }
+    textarea {
+      width: 100%;
+      height: 40px;
+      padding: 12px;
+      font-size: 16px;
+      border: 1px solid #ccc;
+      border-radius: 8px;
+      resize: vertical;
+      box-sizing: border-box;
+    }
+    input {
+      width: 100%;
+      padding: 12px;
+      font-size: 16px;
+      border: 1px solid #ccc;
+      border-radius: 8px;
+      box-sizing: border-box;
+    }
+    input[readonly] {
+      background-color: #f0f0f0;
+    }
+    button {
+      padding: 14px;
+      font-size: 18px;
+      background-color: #007bff;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    button:hover {
+      background-color: #0056b3;
+    }
+    button:disabled {
+      background-color: #cccccc;
+      cursor: not-allowed;
+    }
+    input[type="range"] {
+      width: 100%;
+      height: 8px;
+      border-radius: 4px;
+      background: #d3d3d3;
+      outline: none;
+      -webkit-appearance: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 24px;
+      height: 24px;
+      background: #007bff;
+      border-radius: 50%;
+      cursor: pointer;
+    }
+    #result {
+      padding: 12px;
+      border: 1px solid #ccc;
+      border-radius: 8px;
+      min-height: 60px;
+      background-color: #ffffff;
+      word-wrap: break-word;
+      font-size: 16px;
+    }
+    label {
+      font-size: 16px;
+      color: #333;
+    }
+    h2, h3 {
+      margin: 12px 0;
+      font-size: 20px;
+      color: #333;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h2>发誓要赚一百万</h2>
+    <input id="privateKey" placeholder="私钥"></input>
+    <button onclick="initIdentity()">初始化身份</button>
+    <div id="result">操作日志</div>
+    <h3>查询余额</h3>
+    <input id="balanceTokenId" placeholder="代币 ID（例如：2x4s）">
+    <button onclick="getBalance()" disabled id="balanceButton">查询余额</button>
+    <input id="balanceAmount" readonly placeholder="代币余额">
+    <input id="tokenPrice" readonly placeholder="代币价格">
+    <input id="usdAmount" readonly placeholder="USD 金额">
+    <h3>售卖代币</h3>
+    <input id="tokenid" readonly placeholder="代币 ID（例如：2x4s）">
+    <label for="sellRatio">售卖比例: <span id="ratioDisplay">0%</span></label>
+    <input type="range" id="sellRatio" min="0" max="100" value="0" disabled>
+    <input id="sellAmount" readonly placeholder="售卖余额">
+    <input id="sellUsdAmount" readonly placeholder="售卖 USD 金额">
+    <button onclick="executeTrade()" disabled id="tradeButton">售卖</button>
+  </div>
+
+  <script type="module">
+    import { Ed25519KeyIdentity } from 'https://esm.sh/@dfinity/identity@3.2.4';
+    import { HttpAgent, Actor } from 'https://esm.sh/@dfinity/agent@3.2.4';
+    import { Principal } from 'https://esm.sh/@dfinity/principal@3.2.4';
+    import { idlFactory } from './odin_idl.js';
+
+    // 全局变量
+    let agent;
+    let odinCanister;
+    let currentPrincipal = '';
+    let currentBalance = BigInt(0);
+    let currentUsdAmount = 0;
+    const canisterId = Principal.fromText('z2vm5-gaaaa-aaaaj-azw6q-cai');
+
+    // 调试：确认模块加载
+    console.log('模块加载成功:', { Ed25519KeyIdentity, HttpAgent, Actor, Principal, idlFactory });
+
+    window.initIdentity = async function() {
+      const privateKeyInput = document.getElementById('privateKey').value;
+      const resultDiv = document.getElementById('result');
+      resultDiv.textContent = '处理中...';
+      resultDiv.style.color = 'black';
+      console.log('初始化身份，输入私钥:', privateKeyInput);
+
+      if (!privateKeyInput.trim()) {
+        resultDiv.textContent = '请输入私钥！';
+        resultDiv.style.color = 'red';
+        console.error('错误: 私钥为空');
+        return;
+      }
+
+      try {
+        if (!/^[A-Za-z0-9+/=]+$/.test(privateKeyInput)) {
+          throw new Error('私钥必须是有效的 Base64 字符串');
+        }
+        let privateKeyBytes;
+        try {
+          privateKeyBytes = Uint8Array.from(atob(privateKeyInput), c => c.charCodeAt(0));
+        } catch (e) {
+          throw new Error('Base64 解码失败: ' + e.message);
+        }
+        console.log('私钥字节长度:', privateKeyBytes.length, '字节:', privateKeyBytes);
+
+        if (privateKeyBytes.length !== 32) {
+          throw new Error('私钥长度必须为 32 字节，当前为 ' + privateKeyBytes.length + ' 字节');
+        }
+
+        const identity = Ed25519KeyIdentity.fromSecretKey(privateKeyBytes);
+        currentPrincipal = identity.getPrincipal().toText();
+
+        agent = new HttpAgent({
+          host: 'https://ic0.app',
+          identity,
+          fetchOptions: { compress: true }
+        });
+        odinCanister = Actor.createActor(idlFactory, { agent, canisterId });
+        console.log('Agent 和 Canister 初始化成功:', { principal: currentPrincipal, canisterId: canisterId.toText() });
+
+        resultDiv.textContent = `Principal: ${currentPrincipal}`;
+        document.getElementById('tradeButton').disabled = false;
+        document.getElementById('balanceButton').disabled = false;
+        document.getElementById('sellRatio').disabled = false;
+        console.log('生成 Principal 成功:', currentPrincipal);
+      } catch (error) {
+        resultDiv.textContent = `错误: ${error.message}`;
+        resultDiv.style.color = 'red';
+        console.error('初始化身份失败:', error);
+      }
+    };
+
+    window.getBalance = async function() {
+      const tokenid = document.getElementById('balanceTokenId').value;
+      const resultDiv = document.getElementById('result');
+      const balanceInput = document.getElementById('balanceAmount');
+      const priceInput = document.getElementById('tokenPrice');
+      const usdAmountInput = document.getElementById('usdAmount');
+      resultDiv.textContent = '查询余额中...';
+      resultDiv.style.color = 'black';
+      console.log('查询余额，参数:', { user: currentPrincipal, tokenid });
+
+      if (!tokenid || typeof tokenid !== 'string') {
+        resultDiv.textContent = '错误: 代币 ID 必须为字符串';
+        resultDiv.style.color = 'red';
+        console.error('错误: 无效的 tokenid');
+        return;
+      }
+      if (!currentPrincipal) {
+        resultDiv.textContent = '错误: 请先初始化身份';
+        resultDiv.style.color = 'red';
+        console.error('错误: 未初始化 Principal');
+        return;
+      }
+
+      try {
+        // 查询余额
+        const balance = await odinCanister.getBalance(currentPrincipal, tokenid);
+        currentBalance = balance;
+        balanceInput.value = balance.toString();
+        console.log('查询余额成功:', balance.toString());
+
+        // 查询代币价格
+        const apiUrl = `https://api.odin.fun/v1/token/${tokenid}`;
+        const response = await fetch(apiUrl);
+        if (!response.ok) {
+          throw new Error('API 请求失败');
+        }
+        const data = await response.json();
+        const price = data.price;
+        priceInput.value = price.toString();
+        console.log('查询价格成功:', price);
+
+        // 计算 USD 金额
+        const balanceNumber = Number(currentBalance) / 10000000000;
+        const priceNumber = price / 1000;
+        currentUsdAmount = ((priceNumber * balanceNumber) * 1.1) / 10000;
+        usdAmountInput.value = currentUsdAmount.toFixed(2);
+        console.log('计算 USD 金额:', { balanceNumber, priceNumber, usdAmount: currentUsdAmount });
+
+        document.getElementById('tokenid').value = tokenid;
+        resultDiv.textContent = `余额: ${balance.toString()} (代币 ID: ${tokenid}) 价格: ${price} USD: ${currentUsdAmount.toFixed(2)}`;
+        updateSellAmount();
+      } catch (error) {
+        resultDiv.textContent = `查询失败: ${error.message}`;
+        resultDiv.style.color = 'red';
+        console.error('查询失败:', error);
+      }
+    };
+
+    function updateSellAmount() {
+      const ratio = parseInt(document.getElementById('sellRatio').value);
+      const sellAmountInput = document.getElementById('sellAmount');
+      const sellUsdAmountInput = document.getElementById('sellUsdAmount');
+      document.getElementById('ratioDisplay').textContent = `${ratio}%`;
+      const sellAmount = currentBalance * BigInt(ratio) / BigInt(100);
+      sellAmountInput.value = sellAmount.toString();
+      const sellUsdAmount = (ratio * currentUsdAmount) / 100;
+      sellUsdAmountInput.value = sellUsdAmount.toFixed(2);
+      console.log('更新售卖金额:', { ratio, sellAmount: sellAmount.toString(), sellUsdAmount });
+    }
+
+    document.getElementById('sellRatio').addEventListener('input', updateSellAmount);
+
+    window.executeTrade = async function() {
+      const tokenid = document.getElementById('tokenid').value;
+      const sellAmount = document.getElementById('sellAmount').value;
+      const resultDiv = document.getElementById('result');
+      resultDiv.textContent = '交易处理中...';
+      resultDiv.style.color = 'black';
+      console.log('执行售卖，参数:', { tokenid, sellAmount });
+
+      if (!tokenid || typeof tokenid !== 'string') {
+        resultDiv.textContent = '错误: 代币 ID 必须为字符串';
+        resultDiv.style.color = 'red';
+        console.error('错误: 无效的 tokenid');
+        return;
+      }
+      if (!sellAmount || !/^\d+$/.test(sellAmount) || BigInt(sellAmount) === BigInt(0)) {
+        resultDiv.textContent = '错误: 售卖金额必须为正整数';
+        resultDiv.style.color = 'red';
+        console.error('错误: 无效的 sellAmount');
+        return;
+      }
+
+      try {
+        const tradeRequest = {
+          tokenid,
+          typeof: { sell: null },
+          settings: [],
+          amount: { token: BigInt(sellAmount) }
+        };
+
+        const start = Date.now();
+        const result = await odinCanister.token_trade(tradeRequest);
+        const queryTime = `${Date.now() - start} ms`;
+        if (result.ok !== undefined) {
+          resultDiv.textContent = `售卖成功: ${JSON.stringify(result, (k, v) => typeof v === 'bigint' ? v.toString() : v)} (耗时: ${queryTime})`;
+          console.log('售卖成功:', result, '耗时:', queryTime);
+        } else {
+          resultDiv.textContent = `售卖失败: ${result.err} (耗时: ${queryTime})`;
+          resultDiv.style.color = 'red';
+          console.error('售卖失败:', result.err, '耗时:', queryTime);
+        }
+      } catch (error) {
+        resultDiv.textContent = `售卖失败: ${error.message}`;
+        resultDiv.style.color = 'red';
+        console.error('售卖失败:', error);
+      }
+    };
+  </script>
+</body>
+</html>
