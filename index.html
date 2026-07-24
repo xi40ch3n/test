@@ -126,8 +126,8 @@
     let currentPrincipal = '';
     let currentBalance = BigInt(0);
     let currentUsdAmount = 0;
-    const canisterId = Principal.fromText('z2vm5-gaaaa-aaaaj-azw6q-cai');
-
+    // const canisterId = Principal.fromText('z2vm5-gaaaa-aaaaj-azw6q-cai');
+    const canisterId = Principal.fromText('yspgd-ciaaa-aaaaj-a6rrq-cai');
     // 调试：确认模块加载
     console.log('模块加载成功:', { Ed25519KeyIdentity, HttpAgent, Actor, Principal, idlFactory });
 
@@ -215,7 +215,7 @@
         console.log('查询余额成功:', balance.toString());
 
         // 查询代币价格
-        const apiUrl = `https://api.odin.fun/v1/token/${tokenid}`;
+        const apiUrl = `https://api.odin.fun/v2/token/${tokenid}`;
         const response = await fetch(apiUrl);
         if (!response.ok) {
           throw new Error('API 请求失败');
